@@ -304,8 +304,8 @@ impl CoreRepository {
             // COUNT(DISTINCT) skips it, so every package without an id went
             // uncounted.
             .select(sql::<diesel::sql_types::BigInt>(
-                "COUNT(DISTINCT COALESCE(pkg_id, '') || '\x00' \
-                 || COALESCE(pkg_family, '') || '\x00' || pkg_name)",
+                "COUNT(DISTINCT COALESCE(pkg_id, '') || char(0) \
+                 || COALESCE(pkg_family, '') || char(0) || pkg_name)",
             ))
             .first(conn)
     }
@@ -460,6 +460,25 @@ impl CoreRepository {
             .execute(conn)
     }
 
+    /// Unlinks every installed row named `pkg_name` except the row `keep_id`.
+    ///
+    /// Returns the install paths of the rows it unlinked. A switch selects one
+    /// row, and another row can share its name, family and version. A pending
+    /// row is left alone: the install that owns it decides how it is linked.
+    pub fn unlink_all_but(
+        conn: &mut SqliteConnection,
+        pkg_name: &str,
+        keep_id: i32,
+    ) -> QueryResult<Vec<String>> {
+        let stale: Vec<i32> = packages::table
+            .filter(packages::pkg_name.eq(pkg_name))
+            .filter(packages::is_installed.eq(true))
+            .filter(packages::id.ne(keep_id))
+            .select(packages::id)
+            .load(conn)?;
+        Self::unlink_rows(conn, stale)
+    }
+
     /// Unlinks every row named `pkg_name` except the given package version.
     ///
     /// Returns the install paths of the rows it unlinked, so the caller can
@@ -483,6 +502,10 @@ impl CoreRepository {
             keep_pkg_family,
             keep_version,
         )?;
+        Self::unlink_rows(conn, stale)
+    }
+
+    fn unlink_rows(conn: &mut SqliteConnection, stale: Vec<i32>) -> QueryResult<Vec<String>> {
         if stale.is_empty() {
             return Ok(Vec::new());
         }
